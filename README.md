@@ -154,6 +154,220 @@ graph TD
     H --> I[Carga]
 ```
 
+## 🔗 Como Funciona a Conexão NodeMCU ↔ SinricPro ↔ Alexa
+
+### Visão Geral da Arquitetura
+
+A comunicação entre NodeMCU, SinricPro e Alexa funciona através de uma arquitetura em nuvem que atua como ponte entre os dispositivos:
+
+```
+[Alexa Echo] ──► [Amazon Cloud] ──► [SinricPro Cloud] ──► [NodeMCU via WiFi]
+     ↑                                      ↓
+[Comando de Voz]                    [Resposta/Status]
+```
+
+### 1. 🏠 Configuração Inicial do NodeMCU
+
+#### Conexão Wi-Fi
+
+```cpp
+void setupWiFi() {
+    WiFi.begin(WIFI_SSID, WIFI_PASS);
+    // NodeMCU conecta na rede local
+    // Obtém IP local (ex: 192.168.1.100)
+}
+```
+
+#### Estabelecimento da Conexão SinricPro
+
+```cpp
+void setupSinricPro() {
+    SinricProSwitch& mySwitch = SinricPro[SWITCH_ID];
+    mySwitch.onPowerState(onPowerState);
+    SinricPro.begin(APP_KEY, APP_SECRET);
+    // Conecta aos servidores SinricPro via WebSocket Seguro (WSS)
+}
+```
+
+### 2. 🌐 Funcionamento do SinricPro (Servidor Intermediário)
+
+O SinricPro atua como **ponte** entre dispositivos IoT e assistentes de voz:
+
+#### Características:
+
+- **Protocolo**: WebSocket Seguro (WSS) na porta 443
+- **Autenticação**: APP_KEY + APP_SECRET
+- **Identificação**: SWITCH_ID único para cada dispositivo
+- **Função**: Traduzir comandos de voz em comandos para dispositivos IoT
+
+#### Fluxo de Dados:
+
+```
+NodeMCU ←──→ SinricPro Cloud ←──→ Amazon Alexa Service
+   ↑              ↑                     ↑
+WebSocket     REST API             Voice Commands
+(Tempo Real)  (HTTP/HTTPS)        (Natural Language)
+```
+
+### 3. 🎤 Integração com Amazon Alexa
+
+#### Configuração na Alexa:
+
+1. **Skill SinricPro**: Instalada no aplicativo Alexa
+2. **Account Linking**: Conecta conta SinricPro com Amazon
+3. **Device Discovery**: Alexa encontra dispositivos SinricPro
+4. **Voice Recognition**: Processa comandos em linguagem natural
+
+#### Processo de Comando de Voz:
+
+```mermaid
+sequenceDiagram
+    participant User
+    participant Alexa
+    participant Amazon
+    participant SinricPro
+    participant NodeMCU
+
+    User->>Alexa: "Alexa, ligar a luz"
+    Alexa->>Amazon: Processa comando de voz
+    Amazon->>Amazon: Converte para intent JSON
+    Amazon->>SinricPro: Envia comando via REST API
+    SinricPro->>NodeMCU: Transmite via WebSocket
+    NodeMCU->>NodeMCU: Executa ação (liga relé)
+    NodeMCU->>SinricPro: Confirma status
+    SinricPro->>Amazon: Retorna confirmação
+    Amazon->>Alexa: Resposta de voz
+    Alexa->>User: "Ok, ligando a luz"
+```
+
+### 4. 📡 Detalhes Técnicos da Comunicação
+
+#### WebSocket Connection (NodeMCU ↔ SinricPro)
+
+```cpp
+// Conexão permanente bidirecional
+SinricPro.handle(); // Mantém conexão ativa no loop()
+
+// Recebimento de comandos
+bool onPowerState(const String &deviceId, bool &state) {
+    // Recebe comando do SinricPro
+    myPowerState = state;
+    digitalWrite(RELE_PIN, myPowerState ? LOW : HIGH);
+    return true; // Confirma execução
+}
+
+// Envio de status
+mySwitch.sendPowerStateEvent(myPowerState);
+// Notifica SinricPro sobre mudança local
+```
+
+#### Formato das Mensagens JSON
+
+```json
+// Comando recebido (SinricPro → NodeMCU)
+{
+    "deviceId": "690144dcacd5d3d66b57a517",
+    "action": "setPowerState",
+    "value": {
+        "state": true
+    }
+}
+
+// Resposta enviada (NodeMCU → SinricPro)
+{
+    "deviceId": "690144dcacd5d3d66b57a517",
+    "action": "setPowerState",
+    "value": {
+        "state": true
+    },
+    "success": true
+}
+```
+
+### 5. 🔄 Sincronização Bidirecional
+
+#### Controle Local → Nuvem
+
+```cpp
+void handleButtonPress() {
+    if (digitalRead(BUTTON_PIN) == LOW) {
+        myPowerState = !myPowerState;
+        digitalWrite(RELE_PIN, myPowerState ? LOW : HIGH);
+
+        // Notifica SinricPro da mudança local
+        SinricProSwitch& mySwitch = SinricPro[SWITCH_ID];
+        mySwitch.sendPowerStateEvent(myPowerState);
+        // Alexa recebe atualização em tempo real
+    }
+}
+```
+
+#### Controle Remoto → Local
+
+```cpp
+bool onPowerState(const String &deviceId, bool &state) {
+    // Comando vem da Alexa via SinricPro
+    myPowerState = state;
+    digitalWrite(RELE_PIN, myPowerState ? LOW : HIGH);
+    return true; // Confirma para SinricPro → Alexa
+}
+```
+
+### 6. 🛡️ Segurança e Autenticação
+
+#### Camadas de Segurança:
+
+1. **WPA2/WPA3**: Rede Wi-Fi criptografada
+2. **TLS/SSL**: Comunicação HTTPS/WSS criptografada
+3. **API Keys**: APP_KEY + APP_SECRET únicos
+4. **Device ID**: SWITCH_ID para identificação específica
+5. **OAuth 2.0**: Account linking Alexa ↔ SinricPro
+
+#### Fluxo de Autenticação:
+
+```
+1. NodeMCU autentica com SinricPro (APP_KEY + APP_SECRET)
+2. SinricPro valida credenciais
+3. Estabelece conexão WebSocket segura
+4. Alexa já está autenticada via Account Linking
+5. Comandos são roteados com base no SWITCH_ID
+```
+
+### 7. ⚡ Latência e Performance
+
+#### Tempos Típicos:
+
+- **Comando Local**: < 100ms (direto no NodeMCU)
+- **Comando Alexa**: 1-3 segundos (através da nuvem)
+- **Sincronização**: < 500ms (WebSocket em tempo real)
+
+#### Otimizações:
+
+```cpp
+SinricPro.handle(); // Chamado no loop() para manter conexão ativa
+// Reconexão automática em caso de queda
+// Heartbeat para detectar desconexões
+```
+
+### 8. 🔧 Troubleshooting de Conectividade
+
+#### Problemas Comuns:
+
+| Sintoma                            | Causa Provável                 | Solução                      |
+| ---------------------------------- | ------------------------------ | ---------------------------- |
+| Alexa não encontra dispositivo     | Account linking não feito      | Reconfigurar skill SinricPro |
+| Comando local funciona, remoto não | Problema de internet/SinricPro | Verificar conexão WebSocket  |
+| Delay muito alto                   | Rede Wi-Fi lenta               | Melhorar sinal Wi-Fi         |
+| Desconexões frequentes             | Roteador com timeout baixo     | Configurar keep-alive        |
+
+#### Debug via Serial Monitor:
+
+```
+Connected to SinricPro          ← Conexão WebSocket OK
+Device turned on (via SinricPro) ← Comando da Alexa recebido
+Device turned off (manually)    ← Botão local pressionado
+```
+
 ## 🔍 Monitoramento e Debug
 
 ### Monitor Serial
